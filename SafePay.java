@@ -35,12 +35,102 @@ public class SafePay {
             new PriorityQueue<>((a, b) -> b.score - a.score);
 
     static final String[] SCAM_WORDS = {"lottery", "prize", "refund", "kyc", "cashback"};
+    // Array: must stay in alphabetical order for binary search
+    static final String[] BANK_HANDLES = {"apl", "axl", "ibl", "okaxis", "okhdfcbank",
+            "okicici", "oksbi", "paytm", "upi", "ybl"};
     static final Scanner in = new Scanner(System.in);
 
     static String read(String prompt) {
         System.out.print(prompt);
         if (!in.hasNextLine()) System.exit(0);
         return in.nextLine().trim().toLowerCase();
+    }
+
+    // ---------- Binary search on a String array (iterative) ----------
+    static boolean isKnownHandle(String handle) {
+        int low = 0, high = BANK_HANDLES.length - 1;
+        while (low <= high) {
+            int mid = low + (high - low) / 2;
+            int cmp = handle.compareTo(BANK_HANDLES[mid]);
+            if (cmp == 0) return true;
+            if (cmp < 0) high = mid - 1;
+            else low = mid + 1;
+        }
+        return false;
+    }
+
+    // ---------- Strings + recursion: edit distance with memo ----------
+    // Minimum insert/delete/replace steps to turn a[i..] into b[j..]
+    static int editDistance(String a, String b, int i, int j, Integer[][] memo) {
+        if (i == a.length()) return b.length() - j;
+        if (j == b.length()) return a.length() - i;
+        if (memo[i][j] != null) return memo[i][j];
+        int result;
+        if (a.charAt(i) == b.charAt(j)) {
+            result = editDistance(a, b, i + 1, j + 1, memo);
+        } else {
+            int replace = editDistance(a, b, i + 1, j + 1, memo);
+            int delete = editDistance(a, b, i + 1, j, memo);
+            int insert = editDistance(a, b, i, j + 1, memo);
+            result = 1 + Math.min(replace, Math.min(delete, insert));
+        }
+        return memo[i][j] = result;
+    }
+
+    // Returns a trusted payee that looks almost like this ID, or null
+    static String findLookalike(String upiId) {
+        for (String payee : knownPayees) {
+            Integer[][] memo = new Integer[upiId.length()][payee.length()];
+            int distance = editDistance(upiId, payee, 0, 0, memo);
+            if (distance > 0 && distance <= 2) return payee;
+        }
+        return null;
+    }
+
+    // ---------- Recursion: merge sort an array by amount ----------
+    static void mergeSort(Payment[] arr, int left, int right) {
+        if (left >= right) return;
+        int mid = left + (right - left) / 2;
+        mergeSort(arr, left, mid);
+        mergeSort(arr, mid + 1, right);
+
+        Payment[] temp = new Payment[right - left + 1];
+        int i = left, j = mid + 1, k = 0;
+        while (i <= mid && j <= right) {
+            temp[k++] = arr[i].amount <= arr[j].amount ? arr[i++] : arr[j++];
+        }
+        while (i <= mid) temp[k++] = arr[i++];
+        while (j <= right) temp[k++] = arr[j++];
+        System.arraycopy(temp, 0, arr, left, temp.length);
+    }
+
+    // ---------- Recursive binary search: first index with amount >= target ----------
+    static int lowerBound(Payment[] arr, double target, int low, int high) {
+        if (low >= high) return low;
+        int mid = low + (high - low) / 2;
+        if (arr[mid].amount < target) return lowerBound(arr, target, mid + 1, high);
+        return lowerBound(arr, target, low, mid);
+    }
+
+    // ---------- Recursion on arrays: total and maximum ----------
+    static double total(Payment[] arr, int i) {
+        if (i == arr.length) return 0;
+        return arr[i].amount + total(arr, i + 1);
+    }
+
+    static double max(Payment[] arr, int i) {
+        if (i == arr.length) return 0;
+        return Math.max(arr[i].amount, max(arr, i + 1));
+    }
+
+    // Strings: hide part of the ID, e.g. ra***@okaxis
+    static String mask(String upiId) {
+        int at = upiId.indexOf('@');
+        if (at < 0) return upiId;
+        int visible = Math.min(2, at);
+        StringBuilder sb = new StringBuilder(upiId.substring(0, visible));
+        for (int i = visible; i < at; i++) sb.append('*');
+        return sb.append(upiId.substring(at)).toString();
     }
 
     static int riskScore(String upiId, double amount) {
@@ -56,9 +146,18 @@ public class SafePay {
                 break;
             }
         }
+        if (!isKnownHandle(upiId.substring(upiId.indexOf('@') + 1))) {
+            score += 20;
+            System.out.println(" - Unrecognised bank handle");
+        }
         if (!knownPayees.contains(upiId)) {
             score += 10;
             System.out.println(" - New payee");
+            String similar = findLookalike(upiId);
+            if (similar != null) {
+                score += 30;
+                System.out.println(" - Looks similar to a payee you paid before: " + similar);
+            }
         }
         if (amount >= 10000) {
             score += 25;
@@ -104,7 +203,7 @@ public class SafePay {
         history.add(p);
         knownPayees.add(upiId);
         recent.addLast(System.currentTimeMillis());
-        System.out.println("Payment recorded (simulation).");
+        System.out.println("Payment recorded (simulation) to " + mask(upiId));
     }
 
     static void showAlerts() {
@@ -113,17 +212,62 @@ public class SafePay {
         while (!copy.isEmpty()) System.out.println(copy.poll());
     }
 
+    static void searchByAmount() {
+        if (history.isEmpty()) {
+            System.out.println("No payments yet.");
+            return;
+        }
+        double target;
+        try {
+            target = Double.parseDouble(read("Amount to search: "));
+        } catch (NumberFormatException e) {
+            System.out.println("Invalid amount");
+            return;
+        }
+        Payment[] arr = history.toArray(new Payment[0]);
+        mergeSort(arr, 0, arr.length - 1);
+        int i = lowerBound(arr, target, 0, arr.length);
+        boolean found = false;
+        while (i < arr.length && arr[i].amount == target) {
+            System.out.println(arr[i++]);
+            found = true;
+        }
+        if (!found) System.out.println("No payment with that amount.");
+    }
+
+    static void showStatistics() {
+        if (history.isEmpty()) {
+            System.out.println("No payments yet.");
+            return;
+        }
+        Payment[] arr = history.toArray(new Payment[0]);
+        int[] levels = new int[3]; // LOW, MEDIUM, HIGH
+        for (Payment p : arr) {
+            levels[p.score >= 60 ? 2 : p.score >= 30 ? 1 : 0]++;
+        }
+        double sum = total(arr, 0);
+        System.out.printf("Payments: %d%nTotal: Rs.%.2f%nAverage: Rs.%.2f%nLargest: Rs.%.2f%n",
+                arr.length, sum, sum / arr.length, max(arr, 0));
+        System.out.println("Low: " + levels[0] + "  Medium: " + levels[1] + "  High: " + levels[2]);
+    }
+
     public static void main(String[] args) {
         reports.put("winner.lottery@upi", 5);
         reports.put("kyc.update@ybl", 3);
 
         while (true) {
             System.out.println("\n=== SafePay: UPI Fraud Monitor ===");
-            System.out.println("1. Make payment\n2. Report fraud ID\n3. View alerts\n4. View history\n5. Exit");
+            System.out.println("1. Make payment\n2. Report fraud ID\n3. View alerts\n4. View history"
+                    + "\n5. Search by amount\n6. Statistics\n7. Exit");
             switch (read("Choice: ")) {
                 case "1": makePayment(); break;
                 case "2":
-                    reports.merge(read("UPI ID to report: "), 1, Integer::sum);
+                    String id = read("UPI ID to report: ");
+                    if (!id.matches("[a-z0-9._-]+@[a-z]+")) {
+                        System.out.println("Invalid UPI ID");
+                        break;
+                    }
+                    reports.merge(id, 1, Integer::sum);
                     System.out.println("Report saved.");
                     break;
                 case "3": showAlerts(); break;
@@ -131,7 +275,9 @@ public class SafePay {
                     if (history.isEmpty()) System.out.println("No payments yet.");
                     history.forEach(System.out::println);
                     break;
-                case "5": return;
+                case "5": searchByAmount(); break;
+                case "6": showStatistics(); break;
+                case "7": return;
                 default: System.out.println("Invalid choice");
             }
         }
