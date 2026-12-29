@@ -1,284 +1,494 @@
 import java.util.*;
+import java.io.*;
+
+class Transaction {
+    int id;
+    String sender, receiver;
+    double amount;
+    int riskScore;
+    String status;
+
+    Transaction(int id, String sender, String receiver,
+                double amount, int riskScore, String status) {
+        this.id = id;
+        this.sender = sender;
+        this.receiver = receiver;
+        this.amount = amount;
+        this.riskScore = riskScore;
+        this.status = status;
+    }
+
+    void display() {
+        System.out.println("--------------------------------");
+        System.out.println("Transaction ID : " + id);
+        System.out.println("Sender         : " + sender);
+        System.out.println("Receiver       : " + receiver);
+        System.out.println("Amount         : Rs." + amount);
+        System.out.println("Risk Score     : " + riskScore);
+        System.out.println("Status         : " + status);
+    }
+}
 
 public class SafePay {
 
-    static class Payment {
-        final String upiId;
-        final double amount;
-        final int score;
+    static Scanner sc = new Scanner(System.in);
 
-        Payment(String upiId, double amount, int score) {
-            this.upiId = upiId;
-            this.amount = amount;
-            this.score = score;
+    static ArrayList<Transaction> transactions =
+            new ArrayList<>();
+
+    static HashMap<String, String> users =
+            new HashMap<>();
+
+    static HashSet<String> fraudUPI =
+            new HashSet<>();
+
+    static HashSet<String> duplicatePayments =
+            new HashSet<>();
+
+    static int transactionID = 1001;
+
+    // USER REGISTRATION
+    static void register() {
+
+        System.out.print("Enter username: ");
+        String name = sc.nextLine();
+
+        if (users.containsKey(name)) {
+            System.out.println("Username already exists!");
+            return;
         }
 
-        String level() {
-            return score >= 60 ? "HIGH" : score >= 30 ? "MEDIUM" : "LOW";
-        }
+        System.out.print("Create password: ");
+        String password = sc.nextLine();
 
-        public String toString() {
-            return String.format("%-25s Rs.%-10.2f %s (%d)", upiId, amount, level(), score);
-        }
+        users.put(name, password);
+
+        System.out.println("Registration successful!");
     }
 
-    // HashMap: UPI ID -> number of fraud reports
-    static final Map<String, Integer> reports = new HashMap<>();
-    // HashSet: payees already paid
-    static final Set<String> knownPayees = new HashSet<>();
-    // ArrayList: payment history
-    static final List<Payment> history = new ArrayList<>();
-    // Queue: times of recent payments
-    static final Deque<Long> recent = new ArrayDeque<>();
-    // PriorityQueue: riskiest alert comes first
-    static final PriorityQueue<Payment> alerts =
-            new PriorityQueue<>((a, b) -> b.score - a.score);
+    // USER LOGIN
+    static boolean login() {
 
-    static final String[] SCAM_WORDS = {"lottery", "prize", "refund", "kyc", "cashback"};
-    // Array: must stay in alphabetical order for binary search
-    static final String[] BANK_HANDLES = {"apl", "axl", "ibl", "okaxis", "okhdfcbank",
-            "okicici", "oksbi", "paytm", "upi", "ybl"};
-    static final Scanner in = new Scanner(System.in);
+        System.out.print("Enter username: ");
+        String name = sc.nextLine();
 
-    static String read(String prompt) {
-        System.out.print(prompt);
-        if (!in.hasNextLine()) System.exit(0);
-        return in.nextLine().trim().toLowerCase();
-    }
+        System.out.print("Enter password: ");
+        String password = sc.nextLine();
 
-    // ---------- Binary search on a String array (iterative) ----------
-    static boolean isKnownHandle(String handle) {
-        int low = 0, high = BANK_HANDLES.length - 1;
-        while (low <= high) {
-            int mid = low + (high - low) / 2;
-            int cmp = handle.compareTo(BANK_HANDLES[mid]);
-            if (cmp == 0) return true;
-            if (cmp < 0) high = mid - 1;
-            else low = mid + 1;
+        if (users.containsKey(name) &&
+                users.get(name).equals(password)) {
+
+            System.out.println("Login successful!");
+            return true;
         }
+
+        System.out.println("Invalid username or password!");
         return false;
     }
 
-    // ---------- Strings + recursion: edit distance with memo ----------
-    // Minimum insert/delete/replace steps to turn a[i..] into b[j..]
-    static int editDistance(String a, String b, int i, int j, Integer[][] memo) {
-        if (i == a.length()) return b.length() - j;
-        if (j == b.length()) return a.length() - i;
-        if (memo[i][j] != null) return memo[i][j];
-        int result;
-        if (a.charAt(i) == b.charAt(j)) {
-            result = editDistance(a, b, i + 1, j + 1, memo);
-        } else {
-            int replace = editDistance(a, b, i + 1, j + 1, memo);
-            int delete = editDistance(a, b, i + 1, j, memo);
-            int insert = editDistance(a, b, i, j + 1, memo);
-            result = 1 + Math.min(replace, Math.min(delete, insert));
-        }
-        return memo[i][j] = result;
+    // RECURSION: COUNT PREVIOUS PAYMENTS
+    static int countPayments(String upi, int index) {
+
+        if (index >= transactions.size())
+            return 0;
+
+        int count = 0;
+
+        if (transactions.get(index).receiver.equals(upi))
+            count = 1;
+
+        return count + countPayments(upi, index + 1);
     }
 
-    // Returns a trusted payee that looks almost like this ID, or null
-    static String findLookalike(String upiId) {
-        for (String payee : knownPayees) {
-            Integer[][] memo = new Integer[upiId.length()][payee.length()];
-            int distance = editDistance(upiId, payee, 0, 0, memo);
-            if (distance > 0 && distance <= 2) return payee;
-        }
-        return null;
+    // FRAUD DETECTION
+    static int calculateRisk(String upi, double amount) {
+
+        int risk = 0;
+
+        // HashSet lookup: O(1) average
+        if (fraudUPI.contains(upi))
+            risk += 60;
+
+        // Amount checking
+        if (amount >= 50000)
+            risk += 25;
+        else if (amount >= 10000)
+            risk += 10;
+
+        // Recursive payment analysis
+        int previous = countPayments(upi, 0);
+
+        if (previous >= 3)
+            risk += 20;
+
+        return Math.min(risk, 100);
     }
 
-    // ---------- Recursion: merge sort an array by amount ----------
-    static void mergeSort(Payment[] arr, int left, int right) {
-        if (left >= right) return;
-        int mid = left + (right - left) / 2;
-        mergeSort(arr, left, mid);
-        mergeSort(arr, mid + 1, right);
+    // DUPLICATE PAYMENT DETECTION
+    static boolean checkDuplicate(String sender,
+                                  String receiver,
+                                  double amount) {
 
-        Payment[] temp = new Payment[right - left + 1];
-        int i = left, j = mid + 1, k = 0;
-        while (i <= mid && j <= right) {
-            temp[k++] = arr[i].amount <= arr[j].amount ? arr[i++] : arr[j++];
-        }
-        while (i <= mid) temp[k++] = arr[i++];
-        while (j <= right) temp[k++] = arr[j++];
-        System.arraycopy(temp, 0, arr, left, temp.length);
+        String key = sender + receiver + amount;
+
+        if (duplicatePayments.contains(key))
+            return true;
+
+        duplicatePayments.add(key);
+
+        return false;
     }
 
-    // ---------- Recursive binary search: first index with amount >= target ----------
-    static int lowerBound(Payment[] arr, double target, int low, int high) {
-        if (low >= high) return low;
-        int mid = low + (high - low) / 2;
-        if (arr[mid].amount < target) return lowerBound(arr, target, mid + 1, high);
-        return lowerBound(arr, target, low, mid);
-    }
+    // MAKE PAYMENT
+    static void makePayment(String username) {
 
-    // ---------- Recursion on arrays: total and maximum ----------
-    static double total(Payment[] arr, int i) {
-        if (i == arr.length) return 0;
-        return arr[i].amount + total(arr, i + 1);
-    }
+        System.out.print("Enter receiver UPI ID: ");
+        String receiver = sc.nextLine();
 
-    static double max(Payment[] arr, int i) {
-        if (i == arr.length) return 0;
-        return Math.max(arr[i].amount, max(arr, i + 1));
-    }
-
-    // Strings: hide part of the ID, e.g. ra***@okaxis
-    static String mask(String upiId) {
-        int at = upiId.indexOf('@');
-        if (at < 0) return upiId;
-        int visible = Math.min(2, at);
-        StringBuilder sb = new StringBuilder(upiId.substring(0, visible));
-        for (int i = visible; i < at; i++) sb.append('*');
-        return sb.append(upiId.substring(at)).toString();
-    }
-
-    static int riskScore(String upiId, double amount) {
-        int score = 0;
-        if (reports.containsKey(upiId)) {
-            score += 60;
-            System.out.println(" - Payee has fraud reports: " + reports.get(upiId));
-        }
-        for (String word : SCAM_WORDS) {
-            if (upiId.contains(word)) {
-                score += 30;
-                System.out.println(" - Suspicious word in UPI ID: " + word);
-                break;
-            }
-        }
-        if (!isKnownHandle(upiId.substring(upiId.indexOf('@') + 1))) {
-            score += 20;
-            System.out.println(" - Unrecognised bank handle");
-        }
-        if (!knownPayees.contains(upiId)) {
-            score += 10;
-            System.out.println(" - New payee");
-            String similar = findLookalike(upiId);
-            if (similar != null) {
-                score += 30;
-                System.out.println(" - Looks similar to a payee you paid before: " + similar);
-            }
-        }
-        if (amount >= 10000) {
-            score += 25;
-            System.out.println(" - Large amount");
-        }
-        long now = System.currentTimeMillis();
-        while (!recent.isEmpty() && now - recent.peekFirst() > 60_000) {
-            recent.pollFirst();
-        }
-        if (recent.size() >= 3) {
-            score += 20;
-            System.out.println(" - Too many payments in one minute");
-        }
-        return Math.min(score, 100);
-    }
-
-    static void makePayment() {
-        String upiId = read("Payee UPI ID: ");
-        if (!upiId.matches("[a-z0-9._-]+@[a-z]+")) {
-            System.out.println("Invalid UPI ID (example: ravi@okaxis)");
+        if (!receiver.matches("[A-Za-z0-9._-]+@[A-Za-z0-9]+")) {
+            System.out.println("Invalid UPI ID!");
             return;
         }
-        double amount;
-        try {
-            amount = Double.parseDouble(read("Amount: "));
-        } catch (NumberFormatException e) {
-            System.out.println("Invalid amount");
+
+        System.out.print("Enter amount: ");
+        double amount = sc.nextDouble();
+        sc.nextLine();
+
+        if (amount <= 0) {
+            System.out.println("Invalid amount!");
             return;
         }
-        if (!(amount > 0) || Double.isInfinite(amount)) {
-            System.out.println("Amount must be a positive number");
-            return;
+
+        boolean duplicate =
+                checkDuplicate(username, receiver, amount);
+
+        int risk = calculateRisk(receiver, amount);
+
+        if (duplicate)
+            risk += 50;
+
+        risk = Math.min(risk, 100);
+
+        String status;
+
+        if (risk >= 60) {
+            status = "HIGH RISK - BLOCKED";
         }
-        Payment p = new Payment(upiId, amount, riskScore(upiId, amount));
-        System.out.println("Risk: " + p.level() + " (" + p.score + "/100)");
-        if (p.score >= 30) {
-            alerts.add(p);
-            if (!read("WARNING! Continue anyway? (y/n): ").equals("y")) {
-                System.out.println("Payment blocked.");
+        else if (risk >= 30) {
+            status = "MEDIUM RISK - WARNING";
+        }
+        else {
+            status = "LOW RISK - APPROVED";
+        }
+
+        Transaction t = new Transaction(
+                transactionID++,
+                username,
+                receiver,
+                amount,
+                risk,
+                status
+        );
+
+        transactions.add(t);
+
+        saveTransaction(t);
+
+        System.out.println("\n===== PAYMENT RESULT =====");
+        t.display();
+
+        if (risk >= 60)
+            System.out.println("ALERT: Suspicious payment blocked!");
+        else if (risk >= 30)
+            System.out.println("WARNING: Verify receiver before proceeding.");
+        else
+            System.out.println("Payment simulation successful!");
+    }
+
+    // SAVE TRANSACTION
+    static void saveTransaction(Transaction t) {
+
+        try (FileWriter fw =
+                     new FileWriter("transactions.txt", true)) {
+
+            fw.write(t.id + "," + t.sender + "," +
+                    t.receiver + "," + t.amount + "," +
+                    t.riskScore + "," + t.status + "\n");
+
+        }
+        catch (IOException e) {
+            System.out.println("File saving error!");
+        }
+    }
+
+    // LINEAR SEARCH: O(n)
+    static void searchTransaction() {
+
+        System.out.print("Enter transaction ID: ");
+        int id = sc.nextInt();
+        sc.nextLine();
+
+        for (Transaction t : transactions) {
+
+            if (t.id == id) {
+                t.display();
                 return;
             }
         }
-        history.add(p);
-        knownPayees.add(upiId);
-        recent.addLast(System.currentTimeMillis());
-        System.out.println("Payment recorded (simulation) to " + mask(upiId));
+
+        System.out.println("Transaction not found!");
     }
 
-    static void showAlerts() {
-        if (alerts.isEmpty()) System.out.println("No alerts.");
-        PriorityQueue<Payment> copy = new PriorityQueue<>(alerts);
-        while (!copy.isEmpty()) System.out.println(copy.poll());
-    }
+    // TRANSACTION HISTORY
+    static void history(String username) {
 
-    static void searchByAmount() {
-        if (history.isEmpty()) {
-            System.out.println("No payments yet.");
-            return;
-        }
-        double target;
-        try {
-            target = Double.parseDouble(read("Amount to search: "));
-        } catch (NumberFormatException e) {
-            System.out.println("Invalid amount");
-            return;
-        }
-        Payment[] arr = history.toArray(new Payment[0]);
-        mergeSort(arr, 0, arr.length - 1);
-        int i = lowerBound(arr, target, 0, arr.length);
+        System.out.println("\n===== TRANSACTION HISTORY =====");
+
         boolean found = false;
-        while (i < arr.length && arr[i].amount == target) {
-            System.out.println(arr[i++]);
-            found = true;
+
+        for (Transaction t : transactions) {
+
+            if (t.sender.equals(username)) {
+                t.display();
+                found = true;
+            }
         }
-        if (!found) System.out.println("No payment with that amount.");
+
+        if (!found)
+            System.out.println("No transactions found.");
     }
 
-    static void showStatistics() {
-        if (history.isEmpty()) {
-            System.out.println("No payments yet.");
+    // REPORT FRAUD
+    static void reportFraud() {
+
+        System.out.print("Enter suspicious UPI ID: ");
+        String upi = sc.nextLine();
+
+        if (!upi.matches("[A-Za-z0-9._-]+@[A-Za-z0-9]+")) {
+            System.out.println("Invalid UPI ID!");
             return;
         }
-        Payment[] arr = history.toArray(new Payment[0]);
-        int[] levels = new int[3]; // LOW, MEDIUM, HIGH
-        for (Payment p : arr) {
-            levels[p.score >= 60 ? 2 : p.score >= 30 ? 1 : 0]++;
-        }
-        double sum = total(arr, 0);
-        System.out.printf("Payments: %d%nTotal: Rs.%.2f%nAverage: Rs.%.2f%nLargest: Rs.%.2f%n",
-                arr.length, sum, sum / arr.length, max(arr, 0));
-        System.out.println("Low: " + levels[0] + "  Medium: " + levels[1] + "  High: " + levels[2]);
+
+        fraudUPI.add(upi);
+
+        System.out.println("Fraud UPI ID reported successfully!");
     }
 
-    public static void main(String[] args) {
-        reports.put("winner.lottery@upi", 5);
-        reports.put("kyc.update@ybl", 3);
+    // DISPLAY FRAUD UPI IDS
+    static void showFraudReports() {
+
+        System.out.println("\n===== FRAUD REPORTS =====");
+
+        if (fraudUPI.isEmpty()) {
+            System.out.println("No fraud reports available.");
+            return;
+        }
+
+        for (String upi : fraudUPI) {
+            System.out.println("Suspicious UPI: " + upi);
+        }
+    }
+
+    // NESTED LOOPS: O(n²)
+    static void detectRepeatedPayees() {
+
+        System.out.println("\n===== REPEATED PAYEE ANALYSIS =====");
+
+        boolean found = false;
+
+        for (int i = 0; i < transactions.size(); i++) {
+
+            int count = 0;
+
+            for (int j = 0; j < transactions.size(); j++) {
+
+                if (transactions.get(i).receiver.equals(
+                        transactions.get(j).receiver)) {
+                    count++;
+                }
+            }
+
+            if (count >= 2) {
+                System.out.println(
+                        transactions.get(i).receiver +
+                        " received " + count + " transactions."
+                );
+                found = true;
+            }
+        }
+
+        if (!found)
+            System.out.println("No repeated payees found.");
+    }
+
+    // SORT TRANSACTIONS BY RISK
+    static void sortByRisk() {
+
+        ArrayList<Transaction> sorted =
+                new ArrayList<>(transactions);
+
+        sorted.sort(
+                (a, b) -> Integer.compare(
+                        b.riskScore, a.riskScore)
+        );
+
+        System.out.println("\n===== RISK RANKING =====");
+
+        for (Transaction t : sorted)
+            t.display();
+    }
+
+    // ADMIN LOGIN
+    static void admin() {
+
+        System.out.print("Enter admin password: ");
+        String password = sc.nextLine();
+
+        if (!password.equals("admin123")) {
+            System.out.println("Access denied!");
+            return;
+        }
 
         while (true) {
-            System.out.println("\n=== SafePay: UPI Fraud Monitor ===");
-            System.out.println("1. Make payment\n2. Report fraud ID\n3. View alerts\n4. View history"
-                    + "\n5. Search by amount\n6. Statistics\n7. Exit");
-            switch (read("Choice: ")) {
-                case "1": makePayment(); break;
-                case "2":
-                    String id = read("UPI ID to report: ");
-                    if (!id.matches("[a-z0-9._-]+@[a-z]+")) {
-                        System.out.println("Invalid UPI ID");
-                        break;
+
+            System.out.println("\n===== ADMIN DASHBOARD =====");
+            System.out.println("1. View All Transactions");
+            System.out.println("2. View Fraud Reports");
+            System.out.println("3. Repeated Payee Analysis");
+            System.out.println("4. Sort By Risk");
+            System.out.println("5. Search Transaction");
+            System.out.println("6. Logout");
+
+            System.out.print("Enter choice: ");
+            int choice = sc.nextInt();
+            sc.nextLine();
+
+            switch (choice) {
+
+                case 1:
+                    for (Transaction t : transactions)
+                        t.display();
+                    break;
+
+                case 2:
+                    showFraudReports();
+                    break;
+
+                case 3:
+                    detectRepeatedPayees();
+                    break;
+
+                case 4:
+                    sortByRisk();
+                    break;
+
+                case 5:
+                    searchTransaction();
+                    break;
+
+                case 6:
+                    return;
+
+                default:
+                    System.out.println("Invalid choice!");
+            }
+        }
+    }
+
+    // USER DASHBOARD
+    static void userMenu(String username) {
+
+        while (true) {
+
+            System.out.println("\n===== SAFEPAY DASHBOARD =====");
+            System.out.println("Welcome " + username);
+
+            System.out.println("1. Make UPI Payment");
+            System.out.println("2. Transaction History");
+            System.out.println("3. Search Transaction");
+            System.out.println("4. Report Fraud");
+            System.out.println("5. View Fraud Reports");
+            System.out.println("6. Logout");
+
+            System.out.print("Enter choice: ");
+
+            int choice = sc.nextInt();
+            sc.nextLine();
+
+            switch (choice) {
+
+                case 1:
+                    makePayment(username);
+                    break;
+
+                case 2:
+                    history(username);
+                    break;
+
+                case 3:
+                    searchTransaction();
+                    break;
+
+                case 4:
+                    reportFraud();
+                    break;
+
+                case 5:
+                    showFraudReports();
+                    break;
+
+                case 6:
+                    return;
+
+                default:
+                    System.out.println("Invalid choice!");
+            }
+        }
+    }
+
+    // MAIN METHOD
+    public static void main(String[] args) {
+
+        while (true) {
+
+            System.out.println("\n================================");
+            System.out.println("       SAFEPAY UPI MONITOR");
+            System.out.println("================================");
+
+            System.out.println("1. Register");
+            System.out.println("2. User Login");
+            System.out.println("3. Admin Login");
+            System.out.println("4. Exit");
+
+            System.out.print("Enter choice: ");
+
+            int choice = sc.nextInt();
+            sc.nextLine();
+
+            switch (choice) {
+
+                case 1:
+                    register();
+                    break;
+
+                case 2:
+                    if (login()) {
+                        System.out.print("Enter your username: ");
+                        String username = sc.nextLine();
+                        userMenu(username);
                     }
-                    reports.merge(id, 1, Integer::sum);
-                    System.out.println("Report saved.");
                     break;
-                case "3": showAlerts(); break;
-                case "4":
-                    if (history.isEmpty()) System.out.println("No payments yet.");
-                    history.forEach(System.out::println);
+
+                case 3:
+                    admin();
                     break;
-                case "5": searchByAmount(); break;
-                case "6": showStatistics(); break;
-                case "7": return;
-                default: System.out.println("Invalid choice");
+
+                case 4:
+                    System.out.println("Thank you for using SafePay!");
+                    return;
+
+                default:
+                    System.out.println("Invalid choice!");
             }
         }
     }
